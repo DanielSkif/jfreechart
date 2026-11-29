@@ -334,6 +334,117 @@ public class XYDifferenceRenderer extends AbstractXYItemRenderer
 
     }
 
+    private void buildAndDrawDifferencePolygon(Graphics2D graphics,
+                                               Rectangle2D dataArea, XYPlot plot, ValueAxis domainAxis,
+                                               ValueAxis rangeAxis, LinkedList minuendXs, LinkedList minuendYs,
+                                               LinkedList subtrahendXs, LinkedList subtrahendYs,
+                                               LinkedList polygonXs, LinkedList polygonYs, Double intersectX,
+                                               Double intersectY, double minuendMaxY, double minuendMinY,
+                                               double subtrahendMaxY, double subtrahendMinY) {
+
+        polygonXs.addAll(minuendXs);
+        polygonYs.addAll(minuendYs);
+
+        if (intersectX != null && intersectY != null) {
+            polygonXs.add(intersectX);
+            polygonYs.add(intersectY);
+        }
+
+        Collections.reverse(subtrahendXs);
+        Collections.reverse(subtrahendYs);
+        polygonXs.addAll(subtrahendXs);
+        polygonYs.addAll(subtrahendYs);
+
+        boolean positive = (subtrahendMaxY <= minuendMaxY)
+                && (subtrahendMinY <= minuendMinY);
+        createPolygon(graphics, dataArea, plot, domainAxis, rangeAxis,
+                positive, polygonXs, polygonYs);
+    }
+
+    private static final class SegmentIntersection {
+        boolean colinear;
+        boolean intersect;
+        Double x;
+        Double y;
+        boolean minuendAtIntersect;
+        boolean subtrahendAtIntersect;
+    }
+
+    private SegmentIntersection evaluateSegmentIntersection(
+            double x1, double y1, double x2, double y2,
+            double x3, double y3, double x4, double y4,
+            Double minuendCurX, Double minuendCurY,
+            Double subtrahendCurX, Double subtrahendCurY,
+            boolean wasColinear, LinkedList minuendXs, LinkedList minuendYs,
+            LinkedList subtrahendXs, LinkedList subtrahendYs,
+            LinkedList polygonXs, LinkedList polygonYs) {
+
+        SegmentIntersection result = new SegmentIntersection();
+        result.colinear = wasColinear;
+
+        if ((x2 == x4) && (y2 == y4)) {
+            if ((x1 == x3) && (y1 == y3)) {
+                result.colinear = true;
+            }
+            else {
+                result.x = x2;
+                result.y = y2;
+                result.intersect = true;
+                result.minuendAtIntersect = true;
+                result.subtrahendAtIntersect = true;
+            }
+            return result;
+        }
+
+        double denominator = ((y4 - y3) * (x2 - x1)) - ((x4 - x3) * (y2 - y1));
+        double deltaY = y1 - y3;
+        double deltaX = x1 - x3;
+        double numeratorA = ((x4 - x3) * deltaY) - ((y4 - y3) * deltaX);
+        double numeratorB = ((x2 - x1) * deltaY) - ((y2 - y1) * deltaX);
+
+        if ((0 == numeratorA) && (0 == numeratorB) && (0 == denominator)) {
+            result.colinear = true;
+        }
+        else if (result.colinear) {
+            minuendXs.clear();
+            minuendYs.clear();
+            subtrahendXs.clear();
+            subtrahendYs.clear();
+            polygonXs.clear();
+            polygonYs.clear();
+            result.colinear = false;
+            boolean useMinuend = (x3 <= x1) && (x1 <= x4);
+            polygonXs.add(useMinuend ? minuendCurX : subtrahendCurX);
+            polygonYs.add(useMinuend ? minuendCurY : subtrahendCurY);
+        }
+
+        double slopeA = numeratorA / denominator;
+        double slopeB = numeratorB / denominator;
+        boolean vertical = (x1 == x2) && (x3 == x4) && (x2 == x4);
+        boolean withinBothSegments = (0 < slopeA) && (slopeA <= 1)
+                && (0 < slopeB) && (slopeB <= 1);
+
+        if (withinBothSegments || vertical) {
+            double xi;
+            double yi;
+            if (vertical) {
+                result.colinear = false;
+                xi = x2;
+                yi = x4;
+            }
+            else {
+                xi = x1 + (slopeA * (x2 - x1));
+                yi = y1 + (slopeA * (y2 - y1));
+            }
+            result.x = xi;
+            result.y = yi;
+            result.intersect = true;
+            result.minuendAtIntersect = (xi == x2) && (yi == y2);
+            result.subtrahendAtIntersect = (xi == x4) && (yi == y4);
+        }
+        return result;
+    }
+
     /**
      * Draws the visual representation of a single data item, first pass.
      *
@@ -368,7 +479,11 @@ public class XYDifferenceRenderer extends AbstractXYItemRenderer
         boolean b_impliedZeroSubtrahend = (1 == x_dataset.getSeriesCount());
 
         // check if either series is a degenerate case (i.e. less than 2 points)
-        if (isEitherSeriesDegenerate(x_dataset, b_impliedZeroSubtrahend)) {
+        boolean degenerateSeries = b_impliedZeroSubtrahend
+                ? (x_dataset.getItemCount(0) < 2)
+                : ((x_dataset.getItemCount(0) < 2)
+                || (x_dataset.getItemCount(1) < 2));
+        if (degenerateSeries) {
             return;
         }
 
@@ -574,126 +689,33 @@ public class XYDifferenceRenderer extends AbstractXYItemRenderer
             b_subtrahendAtIntersect = false;
 
             // check for intersect
-            if ((l_x2 == l_x4) && (l_y2 == l_y4)) {
-                // check if line segments are colinear
-                if ((l_x1 == l_x3) && (l_y1 == l_y3)) {
-                    b_colinear = true;
-                }
-                else {
-                    // the intersect is at the next point for both the minuend
-                    // and subtrahend
-                    l_intersectX = l_x2;
-                    l_intersectY = l_y2;
+            SegmentIntersection intersection = evaluateSegmentIntersection(
+                    l_x1, l_y1, l_x2, l_y2, l_x3, l_y3, l_x4, l_y4,
+                    l_minuendCurX, l_minuendCurY, l_subtrahendCurX,
+                    l_subtrahendCurY, b_colinear, l_minuendXs, l_minuendYs,
+                    l_subtrahendXs, l_subtrahendYs, l_polygonXs, l_polygonYs);
 
-                    b_intersect             = true;
-                    b_minuendAtIntersect    = true;
-                    b_subtrahendAtIntersect = true;
-                 }
-            }
-            else {
-                // compute common denominator
-                double l_denominator = ((l_y4 - l_y3) * (l_x2 - l_x1))
-                        - ((l_x4 - l_x3) * (l_y2 - l_y1));
-
-                // compute common deltas
-                double l_deltaY = l_y1 - l_y3;
-                double l_deltaX = l_x1 - l_x3;
-
-                // compute numerators
-                double l_numeratorA = ((l_x4 - l_x3) * l_deltaY)
-                        - ((l_y4 - l_y3) * l_deltaX);
-                double l_numeratorB = ((l_x2 - l_x1) * l_deltaY)
-                        - ((l_y2 - l_y1) * l_deltaX);
-
-                // check if line segments are colinear
-                if ((0 == l_numeratorA) && (0 == l_numeratorB)
-                        && (0 == l_denominator)) {
-                    b_colinear = true;
-                }
-                else {
-                    // check if previously colinear
-                    if (b_colinear) {
-                        // clear colinear points and flag
-                        l_minuendXs.clear();
-                        l_minuendYs.clear();
-                        l_subtrahendXs.clear();
-                        l_subtrahendYs.clear();
-                        l_polygonXs.clear();
-                        l_polygonYs.clear();
-
-                        b_colinear = false;
-
-                        // set new starting point for the polygon
-                        boolean b_useMinuend = ((l_x3 <= l_x1)
-                                && (l_x1 <= l_x4));
-                        l_polygonXs.add(b_useMinuend ? l_minuendCurX
-                                : l_subtrahendCurX);
-                        l_polygonYs.add(b_useMinuend ? l_minuendCurY
-                                : l_subtrahendCurY);
-                    }
-                }
-
-                // compute slope components
-                double l_slopeA = l_numeratorA / l_denominator;
-                double l_slopeB = l_numeratorB / l_denominator;
-
-                // test if both grahphs have a vertical rise at the same x-value
-                boolean b_vertical = (l_x1 == l_x2) && (l_x3 == l_x4) && (l_x2 == l_x4);
-
-                // check if the line segments intersect
-                if (((0 < l_slopeA) && (l_slopeA <= 1) && (0 < l_slopeB)
-                        && (l_slopeB <= 1))|| b_vertical) {
-
-                    // compute the point of intersection
-                    double l_xi;
-                    double l_yi;
-                    if(b_vertical){
-                        b_colinear = false;
-                        l_xi = l_x2;
-                        l_yi = l_x4;
-                    }
-                    else{
-                        l_xi = l_x1 + (l_slopeA * (l_x2 - l_x1));
-                        l_yi = l_y1 + (l_slopeA * (l_y2 - l_y1));
-                    }
-
-                    l_intersectX            = l_xi;
-                    l_intersectY            = l_yi;
-                    b_intersect             = true;
-                    b_minuendAtIntersect    = ((l_xi == l_x2)
-                            && (l_yi == l_y2));
-                    b_subtrahendAtIntersect = ((l_xi == l_x4)
-                            && (l_yi == l_y4));
-
-                    // advance minuend and subtrahend to intesect
-                    l_minuendCurX    = l_intersectX;
-                    l_minuendCurY    = l_intersectY;
-                    l_subtrahendCurX = l_intersectX;
-                    l_subtrahendCurY = l_intersectY;
-                }
+            b_colinear = intersection.colinear;
+            b_intersect = intersection.intersect;
+            l_intersectX = intersection.x;
+            l_intersectY = intersection.y;
+            b_minuendAtIntersect = intersection.minuendAtIntersect;
+            b_subtrahendAtIntersect = intersection.subtrahendAtIntersect;
+            if (b_intersect) {
+                l_minuendCurX = l_intersectX;
+                l_minuendCurY = l_intersectY;
+                l_subtrahendCurX = l_intersectX;
+                l_subtrahendCurY = l_intersectY;
             }
 
             if (b_intersect) {
                 // create the polygon
-                // add the minuend's points to polygon
-                l_polygonXs.addAll(l_minuendXs);
-                l_polygonYs.addAll(l_minuendYs);
-
-                // add intersection point to the polygon
-                l_polygonXs.add(l_intersectX);
-                l_polygonYs.add(l_intersectY);
-
-                // add the subtrahend's points to the polygon in reverse
-                Collections.reverse(l_subtrahendXs);
-                Collections.reverse(l_subtrahendYs);
-                l_polygonXs.addAll(l_subtrahendXs);
-                l_polygonYs.addAll(l_subtrahendYs);
-
-                // create an actual polygon
-                b_positive = (l_subtrahendMaxY <= l_minuendMaxY)
-                        && (l_subtrahendMinY <= l_minuendMinY);
-                createPolygon(x_graphics, x_dataArea, x_plot, x_domainAxis,
-                        x_rangeAxis, b_positive, l_polygonXs, l_polygonYs);
+                buildAndDrawDifferencePolygon(x_graphics, x_dataArea, x_plot,
+                        x_domainAxis, x_rangeAxis, l_minuendXs, l_minuendYs,
+                        l_subtrahendXs, l_subtrahendYs, l_polygonXs,
+                        l_polygonYs, l_intersectX, l_intersectY,
+                        l_minuendMaxY, l_minuendMinY, l_subtrahendMaxY,
+                        l_subtrahendMinY);
 
                 // clear the point vectors
                 l_minuendXs.clear();
@@ -913,26 +935,6 @@ public class XYDifferenceRenderer extends AbstractXYItemRenderer
     }
 
     /**
-     * Determines if a dataset is degenerate.  A degenerate dataset is a
-     * dataset where either series has less than two (2) points.
-     *
-     * @param x_dataset  the dataset.
-     * @param x_impliedZeroSubtrahend  if false, do not check the subtrahend
-     *
-     * @return true if the dataset is degenerate.
-     */
-    private boolean isEitherSeriesDegenerate(XYDataset x_dataset,
-            boolean x_impliedZeroSubtrahend) {
-
-        if (x_impliedZeroSubtrahend) {
-            return (x_dataset.getItemCount(0) < 2);
-        }
-
-        return ((x_dataset.getItemCount(0) < 2)
-                || (x_dataset.getItemCount(1) < 2));
-    }
-
-    /**
      * Determines if the two (2) series are disjoint.
      * Disjoint series do not overlap in the domain space.
      *
@@ -940,19 +942,17 @@ public class XYDifferenceRenderer extends AbstractXYItemRenderer
      *
      * @return true if the dataset is degenerate.
      */
-    private boolean areSeriesDisjoint(XYDataset x_dataset) {
+    private boolean areSeriesDisjoint(XYDataset dataset) {
+        int minuendCount = dataset.getItemCount(0);
+        double minuendStartX = dataset.getXValue(0, 0);
+        double minuendEndX = dataset.getXValue(0, minuendCount - 1);
 
-        int l_minuendItemCount = x_dataset.getItemCount(0);
-        double l_minuendFirst  = x_dataset.getXValue(0, 0);
-        double l_minuendLast   = x_dataset.getXValue(0, l_minuendItemCount - 1);
+        int subtrahendCount = dataset.getItemCount(1);
+        double subtrahendStartX = dataset.getXValue(1, 0);
+        double subtrahendEndX = dataset.getXValue(1, subtrahendCount - 1);
 
-        int l_subtrahendItemCount = x_dataset.getItemCount(1);
-        double l_subtrahendFirst  = x_dataset.getXValue(1, 0);
-        double l_subtrahendLast   = x_dataset.getXValue(1,
-                l_subtrahendItemCount - 1);
-
-        return ((l_minuendLast < l_subtrahendFirst)
-                || (l_subtrahendLast < l_minuendFirst));
+        return (minuendEndX < subtrahendStartX)
+                || (subtrahendEndX < minuendStartX);
     }
 
     /**
